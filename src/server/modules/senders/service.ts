@@ -176,7 +176,8 @@ export async function deleteSender(ctx: Ctx, id: string) {
   await audit(ctx, "sender.deleted", { type: "sender", id }, { channel: sender.channel, provider: sender.provider });
 }
 
-async function providerForSender(workspaceId: string, sender: { provider: string; integrationId: string | null }) {
+/** The email.send provider instance bound to a sender (its own integration first, then any with the same provider id). */
+export async function providerForSender(workspaceId: string, sender: { provider: string; integrationId: string | null }) {
   const providers = await resolveProviders<EmailSendProvider>(workspaceId, "email.send", { preferProvider: sender.provider });
   return providers.find((p) => p.integrationId === sender.integrationId) ?? providers.find((p) => p.descriptor.id === sender.provider) ?? null;
 }

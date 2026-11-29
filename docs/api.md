@@ -36,7 +36,7 @@ Workspace-scoped routes live under `/api/v1/w/{workspace}` where `{workspace}` i
 | Leads | `GET …/leads`, `POST …/leads` (CSV/API import), `GET …/leads/export`, `GET/PATCH/DELETE …/leads/{id}`, `POST …/leads/{id}/actions` (enrich, research, signals, status) |
 | Discovery | `GET/POST …/searches`, `GET/POST …/searches/{id}` (preview, run, decide, import, duplicate) |
 | Signals | `GET/POST …/signals`, `GET/POST …/signals/rules`, `PATCH/DELETE …/signals/rules/{id}` |
-| Campaigns | `GET/POST …/campaigns`, `GET/PATCH/POST …/campaigns/{id}` (status, enrol, stop, tick), `GET/POST …/sequences`, `GET/PATCH/POST …/sequences/{id}` (approve, status, save-as), `GET …/messages`, `POST …/messages/{id}` (approve/edit/reject/regenerate), `GET/POST …/tasks` |
+| Campaigns | `GET/POST …/campaigns`, `GET/PATCH/POST …/campaigns/{id}` (status, enrol, stop, tick), `POST …/campaigns/{id}/test-email` (session only; see below), `GET/POST …/sequences`, `GET/PATCH/POST …/sequences/{id}` (approve, status, save-as), `GET …/messages`, `POST …/messages/{id}` (approve/edit/reject/regenerate), `GET/POST …/tasks` |
 | Sending accounts | `GET/POST …/senders`, `PATCH/DELETE …/senders/{id}`, `POST …/senders/{id}/test`, `POST …/senders/{id}/domain-check`, `POST …/senders/{id}/sync`, `POST …/senders/linkedin/connect`, `POST …/senders/linkedin/sync`, `POST …/senders/linkedin/webhooks` |
 | Inbox | `GET …/inbox?filter=all|unread|awaiting|interested|qualified|meeting_requested|not_interested|snoozed|archived&q=&campaignId=&assigned=me|unassigned|any`, `GET/PATCH …/inbox/{id}`, `POST …/inbox/{id}/read`, `POST …/inbox/{id}/decide`, `POST …/inbox/{id}/draft`, `POST …/inbox/simulate` (development only) |
 | Webhooks | `GET/POST …/webhooks`, `PATCH/DELETE …/webhooks/{id}`, `POST …/webhooks/{id}/test`, `POST …/webhooks/{id}/rotate`, `GET …/webhooks/{id}/deliveries` |
@@ -61,6 +61,21 @@ Zod schemas next to each service define request bodies; the UI uses the same end
 { "decision": "dismiss" }
 { "decision": "opt_out" }
 ```
+
+
+## Campaign test emails
+
+`POST …/campaigns/{id}/test-email` sends one real email through the sender and provider the campaign would use, to a **workspace member** (any other recipient is rejected). It never changes campaign state: no step run, no message status change, no `message.sent` event, no daily-limit consumption. Each send records a `campaign.test_sent` activity event and an audit entry. Subject is prefixed with `[Test]`, the unsubscribe footer carries a placeholder link, and a trailer names the campaign, step and person the content was rendered for. Rate limit: 20 per 10 minutes. Session auth only (API keys are refused).
+
+Body is one of:
+
+| `source` | Fields | Content |
+| --- | --- | --- |
+| `message` | `messageId` | An outbound email draft from the Review queue, verbatim. |
+| `step` | `campaignLeadId`, `stepIndex` | The saved email step generated for that enrolled person with the same generator the scheduler uses (AI or template). The generated draft is kept with status `draft` and is never dispatched. |
+| `template` | `body`, optional `subject`, `campaignLeadId`, `stepIndex` | Fixed text rendered with `{{firstName}}`-style variables from the enrolled person, or from a sample persona (Alex Example, Example Co) when no `campaignLeadId` is given. |
+
+All variants accept `to` (member email, required) and `senderAccountId` (optional; defaults to the enrolment's or draft's sender, else the first connected email sender). Response: `{ result: { ok, providerMessageId, provider, from, to, subject, renderedFor, latencyMs } }`.
 
 ## Outbound webhooks
 

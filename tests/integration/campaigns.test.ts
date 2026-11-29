@@ -10,6 +10,7 @@ const campaigns = await import("@/server/modules/campaigns/service");
 const sequences = await import("@/server/modules/sequences/service");
 const messaging = await import("@/server/modules/messaging/service");
 const execution = await import("@/server/modules/execution/service");
+const testSend = await import("@/server/modules/campaigns/test-send");
 const { sentMockEmails } = await import("@/server/providers/mock");
 
 const ALWAYS = { days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "23:59" };
@@ -189,5 +190,77 @@ describe("execution engine", () => {
     await expect(campaigns.getCampaign(b.ctx, a.campaign.id)).rejects.toThrow(/not found/);
     await expect(sequences.approveSequence(b.ctx, a.seq.id, 1)).rejects.toThrow(/not found/);
     await expect(campaigns.enrollLeads(b.ctx, a.campaign.id, { leadIds: [a.leadA.id] })).rejects.toThrow(/not found/);
+  });
+});
+
+describe("campaign test emails", () => {
+  it("sends template text, a review-queue draft and an AI step to a member without touching campaign state", async () => {
+    const { ctx, user, campaign, seq, senderId, leadA } = await setup();
+    const before = sentMockEmails.length;
+
+    // 1. Unsaved template text rendered for the sample person, signed by the sender, unsubscribe footer included.
+    const r1 = await testSend.sendCampaignTestEmail(ctx, campaign.id, { source: "template", subject: "Hello {{firstName}}", body: "Hi {{firstName}} at {{company}}, quick question.", stepIndex: 0, to: user.email });
+    expect(r1.ok).toBe(true);
+    expect(r1.provider).toBe("mock");
+    const m1 = sentMockEmails[sentMockEmails.length - 1];
+    expect(m1.to).toBe(user.email);
+    expect(m1.from).toBe("sam@arevei.test");
+    expect(m1.subject).toBe("[Test] Hello Alex");
+    expect(m1.text).toContain("Hi Alex at Example Co, quick question.");
+    expect(m1.text).toContain("Sam Seller");
+    expect(m1.text).toContain("rather not hear from me again");
+    expect(m1.text).toContain("step 1");
+    expect(m1.headers?.["X-Arevei-Test"]).toBe("1");
+    expect(m1.idempotencyKey).toMatch(/^test:/);
+
+    // 2. A pending draft from the review queue goes out verbatim and stays awaiting approval.
+    await sequences.approveSequence(ctx, seq.id, seq.revision);
+    await campaigns.setCampaignStatus(ctx, campaign.id, "active");
+    await campaigns.enrollLeads(ctx, campaign.id, { leadIds: [leadA.id], senderAccountId: senderId });
+    await execution.tick(ctx);
+    const [draft] = await messaging.listPendingMessages(ctx, { campaignId: campaign.id });
+    const r2 = await testSend.sendCampaignTestEmail(ctx, campaign.id, { source: "message", messageId: draft.id, to: user.email });
+    expect(r2.renderedFor).toBe("Alice Anders");
+    const m2 = sentMockEmails[sentMockEmails.length - 1];
+    expect(m2.to).toBe(user.email);
+    expect(m2.subject).toBe(`[Test] ${draft.subject}`);
+    expect(m2.text).toContain(draft.body);
+    expect((await prisma.message.findUniqueOrThrow({ where: { id: draft.id } })).status).toBe("awaiting_approval");
+
+    // 3. Template text personalised for an enrolled person.
+    const cl = await prisma.campaignLead.findFirstOrThrow({ where: { campaignId: campaign.id, leadId: leadA.id } });
+    await testSend.sendCampaignTestEmail(ctx, campaign.id, { source: "template", subject: null, body: "Hi {{firstName}} ({{title}} at {{company}})", campaignLeadId: cl.id, to: user.email });
+    const m3 = sentMockEmails[sentMockEmails.length - 1];
+    expect(m3.subject).toBe("[Test] (no subject)");
+    expect(m3.text).toContain("Hi Alice (VP Marketing at Acme)");
+
+    // 4. A saved AI step generated for the enrolled person; the draft is kept but never dispatched.
+    const r4 = await testSend.sendCampaignTestEmail(ctx, campaign.id, { source: "step", campaignLeadId: cl.id, stepIndex: 1, to: user.email });
+    expect(r4.renderedFor).toBe("Alice Anders");
+    const m4 = sentMockEmails[sentMockEmails.length - 1];
+    expect(m4.text).toContain("mock draft");
+    expect(m4.text).toContain("step 2");
+    expect(await prisma.message.count({ where: { campaignLeadId: cl.id, status: "draft" } })).toBe(1);
+
+    // Campaign state: nothing sent for real, no limits consumed, one activity row per test.
+    expect(sentMockEmails.length).toBe(before + 4);
+    expect((await campaigns.campaignStats(ctx, campaign.id)).sent).toBe(0);
+    expect(await prisma.activityEvent.count({ where: { campaignId: campaign.id, action: "message.sent" } })).toBe(0);
+    expect(await prisma.activityEvent.count({ where: { campaignId: campaign.id, action: "campaign.test_sent", outcome: "ok" } })).toBe(4);
+    expect((await messaging.listPendingMessages(ctx, { campaignId: campaign.id })).map((m) => m.id)).toEqual([draft.id]);
+    expect((await prisma.stepRun.findFirstOrThrow({ where: { campaignLeadId: cl.id, stepIndex: 0 } })).status).toBe("awaiting_approval");
+  });
+
+  it("refuses non-members, wrong steps and campaigns without an email sender", async () => {
+    const { ctx, user, campaign, leadA } = await setup();
+    await expect(testSend.sendCampaignTestEmail(ctx, campaign.id, { source: "template", body: "x", to: "stranger@example.com" })).rejects.toThrow(/workspace member/);
+    await campaigns.enrollLeads(ctx, campaign.id, { leadIds: [leadA.id] });
+    const cl = await prisma.campaignLead.findFirstOrThrow({ where: { campaignId: campaign.id, leadId: leadA.id } });
+    await expect(testSend.sendCampaignTestEmail(ctx, campaign.id, { source: "step", campaignLeadId: cl.id, stepIndex: 7, to: user.email })).rejects.toThrow(/does not exist/);
+
+    const bare = await setup({ withSender: false });
+    await expect(testSend.sendCampaignTestEmail(bare.ctx, bare.campaign.id, { source: "template", body: "x", to: bare.user.email })).rejects.toThrow(/No connected email sender/);
+    // Tenant isolation: another workspace's campaign is invisible.
+    await expect(testSend.sendCampaignTestEmail(bare.ctx, campaign.id, { source: "template", body: "x", to: bare.user.email })).rejects.toThrow(/not found/i);
   });
 });

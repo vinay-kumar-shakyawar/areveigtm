@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
-import { Check, X, RefreshCw, Pencil } from "lucide-react";
+import { Check, X, RefreshCw, Pencil, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -27,7 +27,7 @@ export interface PendingMessage {
   createdAt: string;
 }
 
-export function MessageQueue({ slug, messages }: { slug: string; messages: PendingMessage[] }) {
+export function MessageQueue({ slug, messages, onTestSend }: { slug: string; messages: PendingMessage[]; onTestSend?: (target: { messageId: string; label: string }) => void }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [editing, setEditing] = useState<Record<string, { subject: string; body: string }>>({});
@@ -101,6 +101,11 @@ export function MessageQueue({ slug, messages }: { slug: string; messages: Pendi
                 <Button size="sm" variant="ghost" className="text-destructive" disabled={pending} onClick={() => run("Rejected", () => review(m.id, { decision: "reject" }))}>
                   <X className="size-4" />
                 </Button>
+                {m.channel === "email" && onTestSend && (
+                  <Button size="sm" variant="ghost" title={edit ? "Approve or cancel the edit first; the test sends the saved draft" : "Email this draft to yourself exactly as it would go out"} disabled={pending || Boolean(edit)} onClick={() => onTestSend({ messageId: m.id, label: m.leadName })}>
+                    <Send className="size-4" /> Test
+                  </Button>
+                )}
               </div>
             </CardHeader>
             <CardContent className="space-y-3">

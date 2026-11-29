@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
-import { Play, Pause, Zap, CheckCircle2, Users, ListChecks, ClipboardList } from "lucide-react";
+import { Play, Pause, Zap, CheckCircle2, Users, ListChecks, ClipboardList, Mail, AlertTriangle, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/app/empty-state";
 import { SequenceEditor } from "./sequence-editor";
 import { MessageQueue, type PendingMessage } from "./message-queue";
 import { AddLeadsDialog } from "./add-leads-dialog";
+import { TestSendDialog, type EmailSenderOption, type TestSendTarget } from "./test-send-dialog";
 import type { StepInput } from "@/server/modules/sequences/schemas";
 import { formatDistanceToNow } from "date-fns";
 
@@ -39,20 +40,31 @@ export function CampaignDetail({
   pending,
   tasks,
   senders,
+  userEmail,
 }: {
   slug: string;
   canActivate: boolean;
+  userEmail: string;
   campaign: { id: string; name: string; status: string; channels: string[]; approvalMode: string; icpProfileId: string | null };
   stats: { byStatus: Record<string, number>; sent: number; replies: number; meetings: number; awaitingApproval: number };
   sequence: SequenceView | null;
-  enrollments: { id: string; leadId: string; name: string; title: string | null; company: string | null; status: string; stopReason: string | null; currentStepIndex: number; nextActionAt: string | null; runs: { stepIndex: number; status: string; scheduledFor: string }[] }[];
+  enrollments: { id: string; leadId: string; name: string; title: string | null; company: string | null; email: string | null; senderAccountId: string | null; status: string; stopReason: string | null; currentStepIndex: number; nextActionAt: string | null; runs: { stepIndex: number; status: string; scheduledFor: string }[] }[];
   pending: PendingMessage[];
   tasks: { id: string; title: string; instructions: string | null; leadId: string | null; leadName: string; linkedinUrl: string | null; xHandle: string | null; dueAt: string | null }[];
-  senders: { id: string; channel: string; displayName: string; provider: string }[];
+  senders: { id: string; channel: string; displayName: string; provider: string; emailAddress: string | null; verificationState: string | null }[];
 }) {
   const router = useRouter();
   const [pendingTx, start] = useTransition();
   const [tab, setTab] = useState(sequence && sequence.approvedRevision === sequence.revision ? "audience" : "sequence");
+  const [testTarget, setTestTarget] = useState<TestSendTarget | null>(null);
+  const emailSenders: EmailSenderOption[] = senders.filter((s) => s.channel === "email");
+  const testPeople = enrollments.filter((e) => e.email).map((e) => ({ campaignLeadId: e.id, name: e.name, company: e.company, senderAccountId: e.senderAccountId }));
+  const firstEmailStep = sequence?.steps.findIndex((s) => s.kind === "email") ?? -1;
+  const openStepTest = (stepIndex: number) => {
+    const s = sequence?.steps[stepIndex];
+    if (!s) return;
+    setTestTarget({ kind: "step", stepIndex, aiEnabled: s.aiGeneration?.enabled ?? true, subject: s.subject ?? null, body: s.bodyTemplate ?? null, dirty: false });
+  };
 
   async function api(path: string, body: unknown, method = "POST") {
     const res = await fetch(`/api/v1/w/${slug}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -97,6 +109,35 @@ export function CampaignDetail({
         )}
       </div>
 
+      {campaign.channels.includes("email") && (
+        <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm ${emailSenders.length === 0 ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100" : "bg-card"}`}>
+          {emailSenders.length === 0 ? (
+            <>
+              <AlertTriangle className="size-4 shrink-0" />
+              <span className="flex-1">
+                No connected email sender. Email steps will become manual tasks instead of being sent.{" "}
+                <Link href={`/w/${slug}/integrations/senders`} className="font-medium underline">
+                  Add a sending account
+                </Link>{" "}
+                (for example a Resend address on a verified domain), then come back and send a test.
+              </span>
+            </>
+          ) : (
+            <>
+              <Mail className="size-4 shrink-0 text-muted-foreground" />
+              <span className="flex-1 text-muted-foreground">
+                Emails go out from <span className="font-medium text-foreground">{emailSenders[0].emailAddress ?? emailSenders[0].displayName}</span> via {emailSenders[0].provider}
+                {emailSenders.length > 1 ? ` (${emailSenders.length} senders connected; people enrolled with a specific sender use that one)` : ""}
+                {emailSenders[0].verificationState !== "verified" ? " · domain not verified yet" : ""}. Each person gets a draft at their step, which sends after approval inside the sending window.
+              </span>
+              <Button size="sm" variant="outline" disabled={firstEmailStep < 0} title={firstEmailStep < 0 ? "Add an email step to the sequence first" : "Email the first email step to yourself"} onClick={() => openStepTest(firstEmailStep)}>
+                <Send className="size-4" /> Send test email
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <StatCard label="People" value={total} />
         <StatCard label="Active" value={(stats.byStatus.active ?? 0) + (stats.byStatus.queued ?? 0)} />
@@ -123,7 +164,7 @@ export function CampaignDetail({
         </TabsList>
 
         <TabsContent value="sequence" className="mt-4">
-          <SequenceEditor slug={slug} campaignId={campaign.id} channels={campaign.channels} sequence={sequence} canApprove={canActivate} />
+          <SequenceEditor slug={slug} campaignId={campaign.id} channels={campaign.channels} sequence={sequence} canApprove={canActivate} onTestSend={(t) => setTestTarget({ kind: "step", ...t })} />
         </TabsContent>
 
         <TabsContent value="audience" className="mt-4 space-y-3">
@@ -181,7 +222,7 @@ export function CampaignDetail({
         </TabsContent>
 
         <TabsContent value="messages" className="mt-4">
-          <MessageQueue slug={slug} messages={pending} />
+          <MessageQueue slug={slug} messages={pending} onTestSend={(t) => setTestTarget({ kind: "message", ...t })} />
         </TabsContent>
 
         <TabsContent value="tasks" className="mt-4">
@@ -232,6 +273,8 @@ export function CampaignDetail({
           )}
         </TabsContent>
       </Tabs>
+
+      <TestSendDialog slug={slug} campaignId={campaign.id} target={testTarget} defaultTo={userEmail} senders={emailSenders} people={testPeople} onOpenChange={(o) => !o && setTestTarget(null)} />
     </div>
   );
 }

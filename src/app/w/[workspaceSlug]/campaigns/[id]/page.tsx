@@ -11,14 +11,14 @@ import { toStepInput } from "@/server/modules/sequences/service";
 
 export default async function CampaignPage(props: PageProps<"/w/[workspaceSlug]/campaigns/[id]">) {
   const { workspaceSlug, id } = await props.params;
-  const { ctx } = await requireWorkspaceContext(workspaceSlug);
+  const { ctx, user } = await requireWorkspaceContext(workspaceSlug);
   const [campaign, stats, enrollments, pending, tasks, senders] = await Promise.all([
     getCampaign(ctx, id),
     campaignStats(ctx, id),
     listEnrollments(ctx, id),
     listPendingMessages(ctx, { campaignId: id }),
     prisma.task.findMany({ where: { workspaceId: ctx.workspaceId, status: "open", campaignLead: { campaignId: id } }, include: { lead: { include: { contact: { select: { fullName: true, linkedinUrl: true, xHandle: true, email: true } } } } }, orderBy: { dueAt: "asc" } }),
-    prisma.senderAccount.findMany({ where: { workspaceId: ctx.workspaceId, status: "connected" }, select: { id: true, channel: true, displayName: true, provider: true } }),
+    prisma.senderAccount.findMany({ where: { workspaceId: ctx.workspaceId, status: "connected" }, select: { id: true, channel: true, displayName: true, provider: true, mailbox: { select: { emailAddress: true, verificationState: true } } }, orderBy: { createdAt: "asc" } }),
   ]);
   const sequence = campaign.sequences.find((s) => s.status !== "archived") ?? campaign.sequences[0] ?? null;
   return (
@@ -50,6 +50,8 @@ export default async function CampaignPage(props: PageProps<"/w/[workspaceSlug]/
           name: e.lead.contact.fullName,
           title: e.lead.contact.title,
           company: e.lead.account?.name ?? e.lead.contact.companyNameRaw,
+          email: e.lead.contact.email,
+          senderAccountId: e.senderAccountId,
           status: e.status,
           stopReason: e.stopReason,
           currentStepIndex: e.currentStepIndex,
@@ -58,7 +60,8 @@ export default async function CampaignPage(props: PageProps<"/w/[workspaceSlug]/
         }))}
         pending={pending.map((m) => ({ id: m.id, channel: m.channel, subject: m.subject, body: m.body, leadId: m.leadId, leadName: m.lead?.contact.fullName ?? "", leadTitle: m.lead?.contact.title ?? null, company: m.lead?.account?.name ?? m.lead?.contact.companyNameRaw ?? null, stepIndex: m.stepRuns[0]?.stepIndex ?? 0, aiMeta: m.aiMeta as { reasoning?: string; personalizationUsed?: string[]; risks?: string[]; provider?: string } | null, createdAt: m.createdAt.toISOString() }))}
         tasks={tasks.map((t) => ({ id: t.id, title: t.title, instructions: t.instructions, leadId: t.leadId, leadName: t.lead?.contact.fullName ?? "", linkedinUrl: t.lead?.contact.linkedinUrl ?? null, xHandle: t.lead?.contact.xHandle ?? null, dueAt: t.dueAt?.toISOString() ?? null }))}
-        senders={senders}
+        senders={senders.map((s) => ({ id: s.id, channel: s.channel, displayName: s.displayName, provider: s.provider, emailAddress: s.mailbox?.emailAddress ?? null, verificationState: s.mailbox?.verificationState ?? null }))}
+        userEmail={user.email}
       />
     </>
   );

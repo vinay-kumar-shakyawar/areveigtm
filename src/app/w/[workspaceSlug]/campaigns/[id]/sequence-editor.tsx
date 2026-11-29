@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, Plus, Trash2, CheckCircle2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Trash2, CheckCircle2, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -35,7 +35,7 @@ function blankStep(kind: string): StepInput {
   return { kind: kind as StepInput["kind"], delayDays: 2, subject: null, bodyTemplate: null, condition: null, aiGeneration: { enabled: kind !== "linkedin_connect", tone: "plain", length: "short" } };
 }
 
-export function SequenceEditor({ slug, campaignId, channels, sequence, canApprove }: { slug: string; campaignId: string; channels: string[]; sequence: SequenceView | null; canApprove: boolean }) {
+export function SequenceEditor({ slug, campaignId, channels, sequence, canApprove, onTestSend }: { slug: string; campaignId: string; channels: string[]; sequence: SequenceView | null; canApprove: boolean; onTestSend?: (target: { stepIndex: number; aiEnabled: boolean; subject: string | null; body: string | null; dirty: boolean }) => void }) {
   const router = useRouter();
   const [name, setName] = useState(sequence?.name ?? "Sequence");
   const [steps, setSteps] = useState<StepInput[]>(sequence?.steps ?? []);
@@ -122,6 +122,11 @@ export function SequenceEditor({ slug, campaignId, channels, sequence, canApprov
                   )}
                 </div>
                 <div className="flex gap-1">
+                  {s.kind === "email" && onTestSend && (
+                    <Button size="sm" variant="outline" title={ai && !sequence ? "Save the sequence first" : "Send this step to yourself as a real email"} disabled={pending || (ai && !sequence)} onClick={() => onTestSend({ stepIndex: i, aiEnabled: ai, subject: s.subject ?? null, body: s.bodyTemplate ?? null, dirty: dirty || !sequence })}>
+                      <Send className="size-3.5" /> Send test
+                    </Button>
+                  )}
                   <Button size="icon-sm" variant="ghost" aria-label="Move up" onClick={() => move(i, -1)} disabled={i === 0}>
                     <ArrowUp className="size-4" />
                   </Button>

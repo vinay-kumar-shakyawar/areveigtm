@@ -24,8 +24,7 @@ export async function sendEmailMessage(ctx: Ctx, message: Message, sender: Sende
   const settings = await prisma.workspaceSettings.findUnique({ where: { workspaceId: ctx.workspaceId } });
   const unsub = await unsubscribeLink(ctx.workspaceId, message.id, to);
   const oneClick = unsub.replace("/u/", "/api/unsubscribe/");
-  const footer = settings?.unsubscribeFooterEnabled !== false ? `\n\n—\nIf you'd rather not hear from me again, say so or use this link: ${unsub}` : "";
-  const text = `${message.body}${footer}`;
+  const text = `${message.body}${unsubscribeFooter(settings?.unsubscribeFooterEnabled !== false, unsub)}`;
   const prior = await prisma.message.findFirst({ where: { leadId: message.leadId ?? undefined, channel: "email", status: { in: ["sent", "delivered"] }, providerMessageId: { not: null }, id: { not: message.id } }, orderBy: { sentAt: "desc" } });
   const headers: Record<string, string> = { "List-Unsubscribe": `<${oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click", "X-Arevei-Message": message.id };
   const res = await provider.instance.send({
@@ -42,6 +41,11 @@ export async function sendEmailMessage(ctx: Ctx, message: Message, sender: Sende
   await prisma.emailMailbox.update({ where: { id: sender.mailbox.id }, data: { sentToday: { increment: 1 }, sentDate: new Date() } });
   await prisma.message.update({ where: { id: message.id }, data: { fromAddress: sender.mailbox.emailAddress, mailboxId: sender.mailbox.id } });
   return { providerMessageId: res.providerMessageId, threadKey: prior?.threadKey ?? message.id };
+}
+
+/** Footer appended to every outbound campaign email (and to test sends, with a placeholder link). */
+export function unsubscribeFooter(enabled: boolean, link: string): string {
+  return enabled ? `\n\n—\nIf you'd rather not hear from me again, say so or use this link: ${link}` : "";
 }
 
 export async function unsubscribeLink(workspaceId: string, messageId: string, email: string): Promise<string> {
